@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> None:
         "--compress",
         action="store_true",
         default=False,
-        help="ZIP-compress output CSV files.",
+        help="ZIP-compress every generated CSV artifact.",
     )
     parser.add_argument(
         "--skip-accounts",

@@ -40,6 +40,12 @@ class TestGeneratorWorkers:
             header = next(csv.reader(fh))
         assert "~id" in header
 
+    def test_accounts_chunk_compressed(self, tmp_dir):
+        _generate_accounts_chunk(0, 0, 0, 10, "fake", 16, tmp_dir, "csv", True)
+        base = os.path.join(tmp_dir, "accounts", "accounts_0_0.csv")
+        assert os.path.exists(f"{base}.zip")
+        assert not os.path.exists(base)
+
     def test_accounts_chunk_resume_complete(self, tmp_dir):
         _generate_accounts_chunk(0, 0, 0, 5, "fake", 16, tmp_dir, "csv")
         msg = _generate_accounts_chunk(0, 0, 0, 5, "fake", 16, tmp_dir, "csv")
@@ -67,6 +73,22 @@ class TestGeneratorWorkers:
             header = next(csv.reader(fh))
         assert "~from" in header
 
+    def test_transactions_chunk_compressed(self, tmp_dir):
+        _generate_transactions_chunk(0, 0, 0, 20, 100, "fake", 16, tmp_dir, "csv", True)
+        base = os.path.join(tmp_dir, "transactions", "transactions_0_0.csv")
+        assert os.path.exists(f"{base}.zip")
+        assert not os.path.exists(base)
+
+    def test_neptune_transactions_do_not_initialize_embedder(self, tmp_dir, monkeypatch):
+        import gen_fraud_graph.generator as generator_module
+
+        class FailingEmbedder:
+            def __init__(self, *args, **kwargs):
+                raise AssertionError("Neptune edges must not initialize an embedding provider")
+
+        monkeypatch.setattr(generator_module, "EmbeddingGenerator", FailingEmbedder)
+        _generate_transactions_chunk(0, 0, 0, 5, 10, "openai", 16, tmp_dir, "neptune")
+
     def test_transactions_chunk_resume_complete(self, tmp_dir):
         _generate_transactions_chunk(0, 0, 0, 5, 50, "fake", 16, tmp_dir, "csv")
         msg = _generate_transactions_chunk(0, 0, 0, 5, 50, "fake", 16, tmp_dir, "csv")
@@ -79,6 +101,18 @@ class TestGeneratorWorkers:
 
 
 class TestFraudGraphGenerator:
+    def test_neptune_fraud_does_not_initialize_embedder(self, small_config, monkeypatch):
+        import gen_fraud_graph.generator as generator_module
+
+        class FailingEmbedder:
+            def __init__(self, *args, **kwargs):
+                raise AssertionError("Neptune edges must not initialize an embedding provider")
+
+        monkeypatch.setattr(generator_module, "EmbeddingGenerator", FailingEmbedder)
+        small_config.output_format = "neptune"
+        small_config.embedding_provider = "openai"
+        FraudGraphGenerator(small_config)._generate_fraud()
+
     def test_full_pipeline(self, small_config):
         gen = FraudGraphGenerator(small_config)
         gen.run()

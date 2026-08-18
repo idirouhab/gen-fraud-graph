@@ -28,6 +28,8 @@ import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from gen_fraud_graph.exporters import csv_artifact_exists, open_csv_text
+
 
 @dataclass(frozen=True)
 class FraudRing:
@@ -52,7 +54,7 @@ def load_fraud_rings(fraud_cases_path: str) -> list[FraudRing]:
         A list of :class:`FraudRing`.
     """
     rings: list[FraudRing] = []
-    with open(fraud_cases_path, newline="") as fh:
+    with open_csv_text(fraud_cases_path) as fh:
         reader = csv.DictReader(fh)
         for row in reader:
             involved = row.get("involved_accounts", "")
@@ -118,9 +120,13 @@ def discover_account_universe(data_dir: str) -> set[str] | None:
         return None
     universe: set[str] = set()
     for name in os.listdir(acc_dir):
-        if not name.endswith(".csv"):
+        if name.endswith(".csv"):
+            csv_path = os.path.join(acc_dir, name)
+        elif name.endswith(".csv.zip"):
+            csv_path = os.path.join(acc_dir, name[:-4])
+        else:
             continue
-        with open(os.path.join(acc_dir, name), newline="") as fh:
+        with open_csv_text(csv_path) as fh:
             reader = csv.DictReader(fh)
             for row in reader:
                 aid = row.get("account_id") or row.get("~id")
@@ -250,7 +256,7 @@ def evaluate_dataset(
         The metrics dict from :func:`evaluate`.
     """
     fraud_cases = os.path.join(data_dir, "fraud", "fraud_cases.csv")
-    if not os.path.exists(fraud_cases):
+    if not csv_artifact_exists(fraud_cases):
         raise FileNotFoundError(
             f"{fraud_cases} not found. Run gen-fraud-graph to produce a dataset first."
         )

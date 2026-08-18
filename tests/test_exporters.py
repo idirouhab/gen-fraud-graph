@@ -7,8 +7,18 @@ from __future__ import annotations
 
 import csv
 import os
+import zipfile
 
-from gen_fraud_graph.exporters import append_csv, get_headers, write_output
+import pytest
+
+from gen_fraud_graph.exporters import (
+    append_csv,
+    csv_artifact_exists,
+    get_headers,
+    open_csv_text,
+    open_output_writer,
+    write_output,
+)
 
 
 class TestExporters:
@@ -48,6 +58,32 @@ class TestExporters:
         path = os.path.join(tmp_dir, "test_zip")
         write_output(path, ["x"], [[1], [2]], compress=True)
         assert os.path.exists(f"{path}.csv.zip")
+        assert zipfile.is_zipfile(f"{path}.csv.zip")
+        with open_csv_text(f"{path}.csv") as fh:
+            assert list(csv.reader(fh)) == [["x"], ["1"], ["2"]]
+        assert csv_artifact_exists(f"{path}.csv")
+
+    def test_streaming_compressed_writer(self, tmp_dir):
+        path = os.path.join(tmp_dir, "streamed")
+        with open_output_writer(path, ["value"], compress=True) as writer:
+            for value in range(10):
+                writer.writerow([value])
+        with open_csv_text(f"{path}.csv") as fh:
+            rows = list(csv.reader(fh))
+        assert rows[0] == ["value"]
+        assert rows[-1] == ["9"]
+        assert not os.path.exists(f"{path}.csv.zip.tmp")
+
+    def test_interrupted_compressed_writer_publishes_nothing(self, tmp_dir):
+        path = os.path.join(tmp_dir, "interrupted")
+        with (
+            pytest.raises(RuntimeError, match="generation stopped"),
+            open_output_writer(path, ["value"], compress=True) as writer,
+        ):
+            writer.writerow([1])
+            raise RuntimeError("generation stopped")
+        assert not os.path.exists(f"{path}.csv.zip")
+        assert not os.path.exists(f"{path}.csv.zip.tmp")
 
 
 class TestAppendCsv:

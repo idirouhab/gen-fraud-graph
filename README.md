@@ -104,7 +104,7 @@ gen-fraud-graph --scale 1.0 --workers 24 --skip-accounts --output ./data
 | `--batches` | `1` | Number of file chunks per worker. |
 | `--format` | `csv` | Output format: `csv` (generic) or `neptune` (AWS Neptune bulk-load). |
 | `--fraud-rings` | auto | Number of fraud rings. Default: auto-scaled from `--scale`. |
-| `--compress` | off | ZIP-compress output CSV files. |
+| `--compress` | off | ZIP-compress every generated CSV artifact as `*.csv.zip`. |
 | `--skip-accounts` | off | Skip account generation (useful when resuming). |
 
 ### Python API
@@ -133,6 +133,9 @@ generator.run()
 python -m gen_fraud_graph.verify --data-dir ./data
 ```
 
+Verification and evaluation read either plain `*.csv` files or the `*.csv.zip`
+artifacts produced by `--compress`; no extraction step is required.
+
 ---
 
 ## Output Structure
@@ -149,6 +152,12 @@ data/
     ├── transactions_fraud.csv  # Fraud ring transaction edges
     └── fraud_cases.csv         # Fraud ring metadata (pattern_id, accounts, depth)
 ```
+
+With `--compress`, every file shown above is emitted as `<name>.csv.zip`. Each
+archive contains one CSV member named `<name>.csv`. Compressed shards are
+published atomically after generation completes: a complete archive is skipped
+when resuming, while an interrupted temporary archive is regenerated rather
+than appended in place.
 
 ### CSV Schema
 
