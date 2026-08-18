@@ -7,8 +7,29 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 
 class TestCLI:
+    def test_invalid_tiny_scale_reports_usage_error(self, tmp_dir, capsys):
+        from gen_fraud_graph.cli import main
+
+        output_dir = os.path.join(tmp_dir, "invalid-output")
+        with pytest.raises(SystemExit) as exc:
+            main(
+                [
+                    "--scale",
+                    "0.0000001",
+                    "--fraud-rings",
+                    "0",
+                    "--output",
+                    output_dir,
+                ]
+            )
+        assert exc.value.code == 2
+        assert "at least 2 accounts" in capsys.readouterr().err
+        assert not os.path.exists(output_dir)
+
     def test_main_full(self, tmp_dir):
         from gen_fraud_graph.cli import main
 

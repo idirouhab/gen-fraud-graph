@@ -3,6 +3,7 @@
 
 """Configuration for the synthetic fraud graph generator."""
 
+import math
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -73,6 +74,57 @@ class Config:
     decoy_ratio: float = field(init=False)
 
     def __post_init__(self) -> None:
+        if (
+            not isinstance(self.scale_factor, (int, float))
+            or isinstance(self.scale_factor, bool)
+            or not math.isfinite(self.scale_factor)
+            or self.scale_factor <= 0
+        ):
+            raise ValueError("scale_factor must be finite and greater than zero")
+        if not isinstance(self.workers, int) or isinstance(self.workers, bool) or self.workers <= 0:
+            raise ValueError("workers must be a positive integer")
+        if (
+            not isinstance(self.batches_per_worker, int)
+            or isinstance(self.batches_per_worker, bool)
+            or self.batches_per_worker <= 0
+        ):
+            raise ValueError("batches_per_worker must be a positive integer")
+        if (
+            not isinstance(self.embedding_dim, int)
+            or isinstance(self.embedding_dim, bool)
+            or self.embedding_dim <= 0
+        ):
+            raise ValueError("embedding_dim must be a positive integer")
+        if self.embedding_provider not in {"fake", "local", "openai"}:
+            raise ValueError(
+                "embedding_provider must be one of ['fake', 'local', 'openai'], "
+                f"got {self.embedding_provider!r}"
+            )
+        if self.output_format not in {"csv", "neptune"}:
+            raise ValueError(
+                f"output_format must be one of ['csv', 'neptune'], got {self.output_format!r}"
+            )
+        if (
+            not isinstance(self.fraud_ring_depth_range, tuple)
+            or len(self.fraud_ring_depth_range) != 2
+            or any(
+                not isinstance(depth, int) or isinstance(depth, bool)
+                for depth in self.fraud_ring_depth_range
+            )
+        ):
+            raise ValueError("fraud_ring_depth_range must contain exactly two integer depths")
+        min_depth, max_depth = self.fraud_ring_depth_range
+        if min_depth < 2:
+            raise ValueError("minimum fraud ring depth must be at least 2")
+        if max_depth < min_depth:
+            raise ValueError("maximum fraud ring depth must be at least the minimum depth")
+        if self.num_fraud_rings is not None and (
+            not isinstance(self.num_fraud_rings, int)
+            or isinstance(self.num_fraud_rings, bool)
+            or self.num_fraud_rings < 0
+        ):
+            raise ValueError("num_fraud_rings must be a non-negative integer or None")
+
         self.num_accounts = int(10_000_000 * self.scale_factor)
         self.num_transactions = int(90_000_000 * self.scale_factor)
         if self.num_fraud_rings is None:
@@ -86,3 +138,22 @@ class Config:
         self.amount_jitter = preset["amount_jitter"]
         self.ring_overlap = preset["ring_overlap"]
         self.decoy_ratio = preset["decoy_ratio"]
+
+        if self.num_transactions > 0 and self.num_accounts < 2:
+            raise ValueError(
+                f"configuration generates {self.num_transactions} transactions but only "
+                f"{self.num_accounts} account; positive transaction counts require at "
+                "least 2 accounts"
+            )
+
+        # FraudRingGenerator samples each ring depth independently and allocates
+        # every ring from a distinct account pool before optional overlap. Check
+        # the maximum possible demand so an accepted configuration works for
+        # every random draw rather than failing nondeterministically at runtime.
+        required_fraud_accounts = self.num_fraud_rings * max_depth
+        if required_fraud_accounts > self.num_accounts:
+            raise ValueError(
+                f"configuration can require up to {required_fraud_accounts} distinct "
+                f"fraud-ring accounts but only {self.num_accounts} are generated; "
+                "increase scale_factor or reduce num_fraud_rings/depth"
+            )

@@ -151,6 +151,13 @@ def _generate_transactions_chunk(
     fmt: str = "csv",
 ) -> str:
     """Generate a chunk of transaction rows (called by ProcessPoolExecutor)."""
+    if count < 0:
+        raise ValueError("transaction count must be non-negative")
+    if total_accounts < 0:
+        raise ValueError("total_accounts must be non-negative")
+    if count > 0 and total_accounts < 2:
+        raise ValueError("at least 2 accounts are required to generate transactions")
+
     random.seed(start_tx_id)
     embedder = EmbeddingGenerator(provider, dim=dim)  # type: ignore[arg-type]
 
@@ -183,10 +190,12 @@ def _generate_transactions_chunk(
 
             for j in range(chunk_count):
                 tx_uid = start_tx_id + i + j
-                src = f"acc_{random.randint(0, total_accounts - 1)}"
-                dst = f"acc_{random.randint(0, total_accounts - 1)}"
-                while src == dst:
-                    dst = f"acc_{random.randint(0, total_accounts - 1)}"
+                src_idx = random.randrange(total_accounts)
+                dst_idx = random.randrange(total_accounts - 1)
+                if dst_idx >= src_idx:
+                    dst_idx += 1
+                src = f"acc_{src_idx}"
+                dst = f"acc_{dst_idx}"
 
                 desc = random.choice(NORMAL_DESCRIPTIONS)
                 batch_texts.append(desc)
