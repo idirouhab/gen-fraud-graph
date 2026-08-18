@@ -106,6 +106,7 @@ gen-fraud-graph --scale 1.0 --workers 24 --skip-accounts --output ./data
 | `--fraud-rings` | auto | Number of fraud rings. Default: auto-scaled from `--scale`. |
 | `--compress` | off | ZIP-compress output CSV files. |
 | `--skip-accounts` | off | Skip account generation (useful when resuming). |
+| `--seed` | `42` | Base seed for reproducible account, transaction, embedding, and fraud generation. |
 
 ### Python API
 
@@ -139,6 +140,7 @@ python -m gen_fraud_graph.verify --data-dir ./data
 
 ```
 data/
+├── generation_manifest.json     # Settings fingerprint used to validate safe resume
 ├── accounts/
 │   ├── accounts_0_0.csv       # Account nodes (worker 0, batch 0)
 │   └── accounts_1_0.csv       # Account nodes (worker 1, batch 0)
@@ -149,6 +151,8 @@ data/
     ├── transactions_fraud.csv  # Fraud ring transaction edges
     └── fraud_cases.csv         # Fraud ring metadata (pattern_id, accounts, depth)
 ```
+
+The generator writes `generation_manifest.json` before producing data. Reusing an output directory is allowed only when the seed, shard plan, schema, embedding, compression, and fraud settings match; otherwise generation stops before modifying existing files. Use a new output directory when changing those settings.
 
 ### CSV Schema
 

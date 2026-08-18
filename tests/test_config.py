@@ -14,6 +14,7 @@ class TestConfig:
         assert cfg.num_accounts == 10_000_000
         assert cfg.num_transactions == 90_000_000
         assert cfg.num_fraud_rings == 1000
+        assert cfg.seed == 42
 
     def test_scale_factor(self):
         cfg = Config(scale_factor=0.01)

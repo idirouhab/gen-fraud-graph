@@ -44,6 +44,8 @@ class Config:
             bulk-load headers).
         compress: Whether to ZIP the output CSV files.
         output_dir: Destination directory for generated files.
+        seed: Base seed used to derive deterministic random streams for every
+            generated account, transaction, embedding, and fraud ring.
         hardness: Difficulty preset (``"low"``, ``"medium"`` or ``"high"``)
             controlling how hard the fraud data is to separate by trivial
             heuristics.  ``"low"`` (the default) is backward compatible: fraud
@@ -63,6 +65,7 @@ class Config:
     output_format: Literal["csv", "neptune"] = "csv"
     compress: bool = False
     output_dir: str = "data"
+    seed: int = 42
     hardness: Hardness = "low"
 
     # Derived — computed in __post_init__

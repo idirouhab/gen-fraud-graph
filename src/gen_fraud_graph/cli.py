@@ -80,6 +80,12 @@ def main(argv: list[str] | None = None) -> None:
         help="Skip account generation (useful when resuming).",
     )
     parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="Base seed for reproducible generation. Default: 42",
+    )
+    parser.add_argument(
         "--hardness",
         type=str,
         choices=["low", "medium", "high"],
@@ -101,6 +107,7 @@ def main(argv: list[str] | None = None) -> None:
         output_format=args.format,
         compress=args.compress,
         output_dir=args.output,
+        seed=args.seed,
         hardness=args.hardness,
     )
 

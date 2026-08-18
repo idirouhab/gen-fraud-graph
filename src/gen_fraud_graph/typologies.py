@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import random
 from dataclasses import dataclass, field
 
@@ -42,6 +43,12 @@ DECOY_DESCRIPTIONS: list[str] = [
     "property purchase completion",
     "fleet lease payment",
 ]
+
+
+def _stable_seed(base_seed: int, namespace: str, record_id: int) -> int:
+    """Derive a stable seed for one generated record."""
+    value = f"{base_seed}:{namespace}:{record_id}".encode()
+    return int.from_bytes(hashlib.blake2b(value, digest_size=8).digest(), "big")
 
 
 # ---------------------------------------------------------------------------
@@ -82,16 +89,17 @@ class FraudRingGenerator:
     amount_jitter: float = 0.0
     ring_overlap: float = 0.0
     decoy_ratio: float = 0.0
+    seed: int = 42
     _descriptions: list[str] = field(default_factory=lambda: SUSPICIOUS_DESCRIPTIONS)
     _decoy_descriptions: list[str] = field(default_factory=lambda: DECOY_DESCRIPTIONS)
 
-    def _jittered_amount(self) -> float:
+    def _jittered_amount(self, rng: random.Random) -> float:
         """Return the fraud amount with optional relative jitter applied."""
         if self.amount_jitter <= 0.0:
             return self.amount
         low = self.amount * (1.0 - self.amount_jitter)
         high = self.amount * (1.0 + self.amount_jitter)
-        return round(random.uniform(low, high), 2)
+        return round(rng.uniform(low, high), 2)
 
     def generate(
         self,
@@ -126,13 +134,14 @@ class FraudRingGenerator:
         tx_rows: list[list] = []
         case_rows: list[list] = []
         current_tx_id = start_tx_id
+        rng = random.Random(self.seed)
         # Allocate every ring's accounts up front from one pool of distinct
         # ids, then give each ring its own slice. Disjoint slices are the
         # default: overlapping ranges would merge two rings into a single
         # non-cycle component and make the per-ring involved_accounts labels
         # ambiguous. Deliberate overlap is opt-in via ``ring_overlap`` below.
         min_d, max_d = self.depth_range
-        depths = [random.randint(min_d, max_d) for _ in range(self.num_rings)]
+        depths = [rng.randint(min_d, max_d) for _ in range(self.num_rings)]
         total_needed = sum(depths)
         if total_needed > max_account_id:
             raise ValueError(
@@ -140,7 +149,7 @@ class FraudRingGenerator:
                 f"accounts but only {max_account_id} exist; lower the ring "
                 f"count or raise the account scale"
             )
-        account_pool = random.sample(range(max_account_id), total_needed)
+        account_pool = rng.sample(range(max_account_id), total_needed)
         pool_offset = 0
         used_accounts: list[int] = []  # earlier-ring ids for optional overlap
 
@@ -156,10 +165,10 @@ class FraudRingGenerator:
             # earlier ring by sharing one account. This is opt-in and makes the
             # detection problem harder; at ring_overlap == 0 every ring stays
             # fully disjoint, preserving the clean cycle labels.
-            if used_accounts and random.random() < self.ring_overlap:
-                shared = random.choice(used_accounts)
+            if used_accounts and rng.random() < self.ring_overlap:
+                shared = rng.choice(used_accounts)
                 if shared not in account_ids:
-                    account_ids[random.randrange(depth)] = shared
+                    account_ids[rng.randrange(depth)] = shared
 
             accounts = [f"acc_{a}" for a in account_ids]
             used_accounts.extend(account_ids)
@@ -167,21 +176,25 @@ class FraudRingGenerator:
 
             batch_texts: list[str] = []
             batch_rows: list[list] = []
+            embedding_seeds: list[int] = []
 
             for k in range(depth):
                 src = accounts[k]
                 dst = accounts[(k + 1) % depth]
-                desc = random.choice(self._descriptions)
+                desc = rng.choice(self._descriptions)
                 batch_texts.append(desc)
+                embedding_seeds.append(
+                    _stable_seed(self.seed, "fraud_transaction_embedding", current_tx_id)
+                )
 
                 row: list = [f"tx_{current_tx_id}", src, dst]
                 if fmt == "neptune":
                     row.append("TRANSFER")
-                row.extend([self._jittered_amount(), "2024-01-01T12:00:00", desc])
+                row.extend([self._jittered_amount(rng), "2024-01-01T12:00:00", desc])
                 batch_rows.append(row)
                 current_tx_id += 1
 
-            embeddings = embedder.generate(batch_texts)
+            embeddings = embedder.generate(batch_texts, seeds=embedding_seeds)
 
             for idx, r in enumerate(batch_rows):
                 if fmt == "neptune":
@@ -219,6 +232,7 @@ class FraudRingGenerator:
                 output_dir=output_dir,
                 fmt=fmt,
                 compress=compress,
+                rng=rng,
             )
 
         return len(tx_rows), current_tx_id
@@ -232,6 +246,7 @@ class FraudRingGenerator:
         output_dir: str,
         fmt: str = "csv",
         compress: bool = False,
+        rng: random.Random | None = None,
     ) -> int:
         """Inject *num_decoys* legitimate high-value cycles as normal traffic.
 
@@ -249,31 +264,37 @@ class FraudRingGenerator:
         headers_tx = get_headers("transaction", fmt)  # type: ignore[arg-type]
         decoy_rows: list[list] = []
         current_tx_id = start_tx_id
+        if rng is None:
+            rng = random.Random(self.seed)
 
         for _ in range(num_decoys):
             min_d, max_d = self.depth_range
-            depth = random.randint(min_d, max_d)
+            depth = rng.randint(min_d, max_d)
             if max_account_id < depth + 1:
                 start_node = 0
             else:
-                start_node = random.randint(0, max_account_id - depth - 1)
+                start_node = rng.randint(0, max_account_id - depth - 1)
             accounts = [f"acc_{start_node + d}" for d in range(depth)]
 
             batch_texts: list[str] = []
             batch_rows: list[list] = []
+            embedding_seeds: list[int] = []
             for k in range(depth):
                 src = accounts[k]
                 dst = accounts[(k + 1) % depth]
-                desc = random.choice(self._decoy_descriptions)
+                desc = rng.choice(self._decoy_descriptions)
                 batch_texts.append(desc)
+                embedding_seeds.append(
+                    _stable_seed(self.seed, "decoy_transaction_embedding", current_tx_id)
+                )
                 row: list = [f"tx_{current_tx_id}", src, dst]
                 if fmt == "neptune":
                     row.append("TRANSFER")
-                row.extend([self._jittered_amount(), "2024-01-01T13:00:00", desc])
+                row.extend([self._jittered_amount(rng), "2024-01-01T13:00:00", desc])
                 batch_rows.append(row)
                 current_tx_id += 1
 
-            embeddings = embedder.generate(batch_texts)
+            embeddings = embedder.generate(batch_texts, seeds=embedding_seeds)
             for idx, r in enumerate(batch_rows):
                 if fmt == "neptune":
                     decoy_rows.append(r)

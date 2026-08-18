@@ -66,8 +66,19 @@ class EmbeddingGenerator:
                 )
             self._client = OpenAI(api_key=api_key)
 
-    def generate(self, texts: Sequence[str]) -> list[list[float]] | np.ndarray:
+    def generate(
+        self,
+        texts: Sequence[str],
+        *,
+        seeds: Sequence[int] | None = None,
+    ) -> list[list[float]] | np.ndarray:
         """Return embeddings for a batch of *texts*.
+
+        Args:
+            texts: Text values to embed.
+            seeds: Optional per-record seeds for deterministic fake embeddings.
+                Real embedding providers are deterministic from their text input
+                and ignore this argument.
 
         Returns:
             For *fake*/*local*: a ``numpy.ndarray`` of shape ``(len(texts), dim)``.
@@ -77,6 +88,15 @@ class EmbeddingGenerator:
             return []
 
         if self.provider == "fake":
+            if seeds is not None:
+                if len(seeds) != len(texts):
+                    raise ValueError("seeds must contain one value per text")
+                return np.stack(
+                    [
+                        np.random.default_rng(seed).random(self.dim, dtype=np.float32)
+                        for seed in seeds
+                    ]
+                )
             return np.random.rand(len(texts), self.dim).astype("float32")
 
         if self.provider == "local":

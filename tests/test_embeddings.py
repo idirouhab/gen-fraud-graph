@@ -8,6 +8,7 @@ from __future__ import annotations
 import sys
 import types
 
+import numpy as np
 import pytest
 
 from gen_fraud_graph.embeddings import EmbeddingGenerator
@@ -29,6 +30,18 @@ class TestEmbeddings:
         texts = [f"text_{i}" for i in range(100)]
         result = emb.generate(texts)
         assert result.shape == (100, 768)
+
+    def test_fake_provider_uses_per_record_seeds(self):
+        emb = EmbeddingGenerator("fake", dim=8)
+        first = emb.generate(["same", "same"], seeds=[11, 12])
+        second = emb.generate(["same", "same"], seeds=[11, 12])
+        assert np.array_equal(first, second)
+        assert not np.array_equal(first[0], first[1])
+
+    def test_fake_provider_rejects_seed_count_mismatch(self):
+        emb = EmbeddingGenerator("fake", dim=8)
+        with pytest.raises(ValueError, match="one value per text"):
+            emb.generate(["one", "two"], seeds=[1])
 
 
 class TestEmbeddingsProviders:

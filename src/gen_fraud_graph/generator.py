@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import json
 import os
 import random
 from concurrent.futures import ProcessPoolExecutor
@@ -35,6 +37,8 @@ NORMAL_DESCRIPTIONS: list[str] = [
     "investment deposit",
 ]
 
+_MANIFEST_FILENAME = "generation_manifest.json"
+
 
 # ---------------------------------------------------------------------------
 # Workload planning helpers
@@ -58,6 +62,94 @@ def _split_workload(total: int, num_shards: int) -> list[tuple[int, int]]:
     return shards
 
 
+def _stable_seed(base_seed: int, namespace: str, record_id: int) -> int:
+    """Derive a stable per-record seed without relying on process RNG state."""
+    value = f"{base_seed}:{namespace}:{record_id}".encode()
+    return int.from_bytes(hashlib.blake2b(value, digest_size=8).digest(), "big")
+
+
+def _existing_row_count(csv_path: str, expected_headers: list[str], count: int) -> int:
+    """Validate a resumable shard and return its existing data-row count."""
+    with open(csv_path, newline="") as fh:
+        reader = csv.reader(fh)
+        try:
+            actual_headers = next(reader)
+        except StopIteration as exc:
+            raise ValueError(f"Cannot resume empty shard: {csv_path}") from exc
+        if actual_headers != expected_headers:
+            raise ValueError(
+                f"Cannot resume {csv_path}: header does not match the requested output format"
+            )
+        existing_rows = sum(1 for _ in reader)
+    if existing_rows > count:
+        raise ValueError(
+            f"Cannot resume {csv_path}: it contains {existing_rows} rows, expected at most {count}"
+        )
+    return existing_rows
+
+
+def _manifest_payload(config: Config) -> dict[str, object]:
+    """Return the generation settings that must match for a safe resume."""
+    return {
+        "schema_version": 1,
+        "seed": config.seed,
+        "num_accounts": config.num_accounts,
+        "num_transactions": config.num_transactions,
+        "num_fraud_rings": config.num_fraud_rings,
+        "fraud_ring_depth_range": list(config.fraud_ring_depth_range),
+        "embedding_provider": config.embedding_provider,
+        "embedding_dim": config.embedding_dim,
+        "workers": config.workers,
+        "batches_per_worker": config.batches_per_worker,
+        "output_format": config.output_format,
+        "compress": config.compress,
+        "hardness": config.hardness,
+        "amount_jitter": config.amount_jitter,
+        "ring_overlap": config.ring_overlap,
+        "decoy_ratio": config.decoy_ratio,
+    }
+
+
+def _prepare_output_directory(config: Config) -> None:
+    """Create or validate the run manifest before any generated file is changed."""
+    os.makedirs(config.output_dir, exist_ok=True)
+    manifest_path = os.path.join(config.output_dir, _MANIFEST_FILENAME)
+    expected = _manifest_payload(config)
+
+    if os.path.exists(manifest_path):
+        try:
+            with open(manifest_path) as fh:
+                actual = json.load(fh)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Cannot resume: invalid manifest at {manifest_path}") from exc
+        if actual != expected:
+            changed = sorted(
+                key for key in set(actual) | set(expected) if actual.get(key) != expected.get(key)
+            )
+            raise ValueError(
+                "Cannot resume with different generation settings "
+                f"({', '.join(changed)}). Use a new output directory."
+            )
+        return
+
+    generated_dirs = ("accounts", "transactions", "fraud")
+    if any(
+        os.path.isdir(os.path.join(config.output_dir, name))
+        and any(os.scandir(os.path.join(config.output_dir, name)))
+        for name in generated_dirs
+    ):
+        raise ValueError(
+            f"Cannot safely resume {config.output_dir}: generated files exist without "
+            f"{_MANIFEST_FILENAME}. Use a new output directory."
+        )
+
+    temporary_path = f"{manifest_path}.tmp"
+    with open(temporary_path, "w") as fh:
+        json.dump(expected, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+    os.replace(temporary_path, manifest_path)
+
+
 # ---------------------------------------------------------------------------
 # Worker functions (must be top-level for multiprocessing)
 # ---------------------------------------------------------------------------
@@ -72,9 +164,9 @@ def _generate_accounts_chunk(
     dim: int,
     output_dir: str,
     fmt: str = "csv",
+    seed: int = 42,
 ) -> str:
     """Generate a chunk of account rows (called by ProcessPoolExecutor)."""
-    random.seed(start_id)
     embedder = EmbeddingGenerator(provider, dim=dim)  # type: ignore[arg-type]
 
     acc_dir = os.path.join(output_dir, "accounts")
@@ -87,8 +179,7 @@ def _generate_accounts_chunk(
     existing_rows = 0
     file_exists = os.path.exists(csv_path)
     if file_exists:
-        with open(csv_path) as fh:
-            existing_rows = sum(1 for _ in fh) - 1
+        existing_rows = _existing_row_count(csv_path, headers, count)
         if existing_rows >= count:
             return f"Worker {worker_id} Batch {batch_id}: Skipped (already complete)"
         print(f"  Worker {worker_id} Batch {batch_id}: Resuming from row {existing_rows}")
@@ -103,18 +194,21 @@ def _generate_accounts_chunk(
             chunk_count = min(batch_size, count - i)
             batch_texts: list[str] = []
             batch_rows: list[list] = []
+            embedding_seeds: list[int] = []
 
             for j in range(chunk_count):
                 uid = start_id + i + j
+                rng = random.Random(_stable_seed(seed, "account", uid))
                 aid = f"acc_{uid}"
                 name = f"Customer_{uid}"
                 batch_texts.append(name)
+                embedding_seeds.append(_stable_seed(seed, "account_embedding", uid))
 
                 row: list = [
                     aid,
                     name,
-                    round(random.uniform(100, 100_000), 2),
-                    round(random.uniform(0, 1), 4),
+                    round(rng.uniform(100, 100_000), 2),
+                    round(rng.uniform(0, 1), 4),
                     "2023-01-01",
                 ]
                 if fmt == "neptune":
@@ -122,7 +216,7 @@ def _generate_accounts_chunk(
                 batch_rows.append(row)
 
             if fmt == "neptune":
-                embeddings = embedder.generate(batch_texts)
+                embeddings = embedder.generate(batch_texts, seeds=embedding_seeds)
                 final_rows = []
                 for idx, r in enumerate(batch_rows):
                     vec = embeddings[idx]
@@ -149,9 +243,9 @@ def _generate_transactions_chunk(
     dim: int,
     output_dir: str,
     fmt: str = "csv",
+    seed: int = 42,
 ) -> str:
     """Generate a chunk of transaction rows (called by ProcessPoolExecutor)."""
-    random.seed(start_tx_id)
     embedder = EmbeddingGenerator(provider, dim=dim)  # type: ignore[arg-type]
 
     tx_dir = os.path.join(output_dir, "transactions")
@@ -164,8 +258,7 @@ def _generate_transactions_chunk(
     existing_rows = 0
     file_exists = os.path.exists(csv_path)
     if file_exists:
-        with open(csv_path) as fh:
-            existing_rows = sum(1 for _ in fh) - 1
+        existing_rows = _existing_row_count(csv_path, headers, count)
         if existing_rows >= count:
             return f"Worker {worker_id} Batch {batch_id}: Skipped (already complete)"
         print(f"  Worker {worker_id} Batch {batch_id}: Resuming from row {existing_rows}")
@@ -180,22 +273,27 @@ def _generate_transactions_chunk(
             chunk_count = min(embed_batch_size, count - i)
             batch_texts: list[str] = []
             batch_rows: list[list] = []
+            embedding_seeds: list[int] = []
 
             for j in range(chunk_count):
                 tx_uid = start_tx_id + i + j
-                src = f"acc_{random.randint(0, total_accounts - 1)}"
-                dst = f"acc_{random.randint(0, total_accounts - 1)}"
-                while src == dst:
-                    dst = f"acc_{random.randint(0, total_accounts - 1)}"
+                rng = random.Random(_stable_seed(seed, "transaction", tx_uid))
+                src_idx = rng.randrange(total_accounts)
+                dst_idx = rng.randrange(total_accounts - 1)
+                if dst_idx >= src_idx:
+                    dst_idx += 1
+                src = f"acc_{src_idx}"
+                dst = f"acc_{dst_idx}"
 
-                desc = random.choice(NORMAL_DESCRIPTIONS)
+                desc = rng.choice(NORMAL_DESCRIPTIONS)
                 batch_texts.append(desc)
+                embedding_seeds.append(_stable_seed(seed, "transaction_embedding", tx_uid))
 
                 row: list = [
                     f"tx_{tx_uid}",
                     src,
                     dst,
-                    round(random.uniform(10, 500), 2),
+                    round(rng.uniform(10, 500), 2),
                     "2024-01-01T10:00:00",
                     desc,
                 ]
@@ -203,7 +301,7 @@ def _generate_transactions_chunk(
                     row.insert(3, "TRANSFER")
                 batch_rows.append(row)
 
-            embeddings = embedder.generate(batch_texts)
+            embeddings = embedder.generate(batch_texts, seeds=embedding_seeds)
 
             final_rows: list[list] = []
             for idx, r in enumerate(batch_rows):
@@ -258,7 +356,7 @@ class FraudGraphGenerator:
             skip_accounts: If *True*, skip Phase 1 (useful when resuming).
         """
         cfg = self.cfg
-        os.makedirs(cfg.output_dir, exist_ok=True)
+        _prepare_output_directory(cfg)
 
         print("=" * 50)
         print("gen_fraud_graph — Synthetic Fraud Graph Generator")
@@ -270,6 +368,7 @@ class FraudGraphGenerator:
         print(f"  Hardness     : {cfg.hardness}")
         print(f"  Format       : {cfg.output_format}")
         print(f"  Embedding    : {cfg.embedding_provider}")
+        print(f"  Seed         : {cfg.seed}")
         print(f"  Workers      : {cfg.workers}")
         print(f"  Compress     : {cfg.compress}")
         print(f"  Output       : {cfg.output_dir}")
@@ -314,6 +413,7 @@ class FraudGraphGenerator:
                             cfg.embedding_dim,
                             cfg.output_dir,
                             cfg.output_format,
+                            cfg.seed,
                         )
                     )
             for f in tqdm(futures, total=len(futures), desc="Account batches"):
@@ -343,6 +443,7 @@ class FraudGraphGenerator:
                             cfg.embedding_dim,
                             cfg.output_dir,
                             cfg.output_format,
+                            cfg.seed,
                         )
                     )
             for f in tqdm(futures, total=len(futures), desc="Transaction batches"):
@@ -361,6 +462,7 @@ class FraudGraphGenerator:
             amount_jitter=cfg.amount_jitter,
             ring_overlap=cfg.ring_overlap,
             decoy_ratio=cfg.decoy_ratio,
+            seed=cfg.seed,
         )
         n_tx, _ = fraud_gen.generate(
             max_account_id=cfg.num_accounts,

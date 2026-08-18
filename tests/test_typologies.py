@@ -69,6 +69,36 @@ class TestFraudRings:
             ), f"{row['pattern_id']} reuses accounts from an earlier ring"
             seen.update(accounts)
 
+    def test_seeded_generation_is_reproducible(self, tmp_dir):
+        first_dir = os.path.join(tmp_dir, "first")
+        second_dir = os.path.join(tmp_dir, "second")
+        for output_dir in (first_dir, second_dir):
+            emb = EmbeddingGenerator("fake", dim=8)
+            gen = FraudRingGenerator(
+                num_rings=3,
+                depth_range=(3, 5),
+                amount_jitter=0.5,
+                decoy_ratio=1.0,
+                seed=123,
+            )
+            gen.generate(
+                max_account_id=100,
+                start_tx_id=0,
+                embedder=emb,
+                output_dir=output_dir,
+            )
+
+        for relative_path in (
+            "fraud/transactions_fraud.csv",
+            "fraud/fraud_cases.csv",
+            "transactions/transactions_decoy.csv",
+        ):
+            with open(os.path.join(first_dir, relative_path), "rb") as fh:
+                first = fh.read()
+            with open(os.path.join(second_dir, relative_path), "rb") as fh:
+                second = fh.read()
+            assert first == second
+
 
 class TestTypologiesExtra:
     def test_neptune_format(self, tmp_dir):
