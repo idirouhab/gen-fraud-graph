@@ -49,3 +49,5 @@ class TestCLI:
             ]
         )
         assert os.path.exists(os.path.join(tmp_dir, "fraud", "fraud_cases.csv.zip"))
+        assert os.path.exists(os.path.join(tmp_dir, "transactions", "transactions_0_0.csv.zip"))
+        assert not os.path.exists(os.path.join(tmp_dir, "transactions", "transactions_0_0.csv"))

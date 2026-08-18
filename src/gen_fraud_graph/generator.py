@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import csv
 import os
 import random
 from concurrent.futures import ProcessPoolExecutor
@@ -15,7 +14,7 @@ from tqdm import tqdm
 
 from gen_fraud_graph.config import Config
 from gen_fraud_graph.embeddings import EmbeddingGenerator
-from gen_fraud_graph.exporters import get_headers
+from gen_fraud_graph.exporters import get_headers, open_output_writer, output_path
 from gen_fraud_graph.typologies import FraudRingGenerator
 
 # ---------------------------------------------------------------------------
@@ -72,6 +71,7 @@ def _generate_accounts_chunk(
     dim: int,
     output_dir: str,
     fmt: str = "csv",
+    compress: bool = False,
 ) -> str:
     """Generate a chunk of account rows (called by ProcessPoolExecutor)."""
     random.seed(start_id)
@@ -81,11 +81,15 @@ def _generate_accounts_chunk(
     os.makedirs(acc_dir, exist_ok=True)
 
     headers = get_headers("account", fmt)  # type: ignore[arg-type]
-    csv_path = os.path.join(acc_dir, f"accounts_{worker_id}_{batch_id}.csv")
+    file_base = os.path.join(acc_dir, f"accounts_{worker_id}_{batch_id}")
+    csv_path = f"{file_base}.csv"
+    final_path = output_path(file_base, compress=compress)
 
     # Resume support
     existing_rows = 0
-    file_exists = os.path.exists(csv_path)
+    file_exists = os.path.exists(final_path)
+    if compress and file_exists:
+        return f"Worker {worker_id} Batch {batch_id}: Skipped (already complete)"
     if file_exists:
         with open(csv_path) as fh:
             existing_rows = sum(1 for _ in fh) - 1
@@ -94,11 +98,12 @@ def _generate_accounts_chunk(
         print(f"  Worker {worker_id} Batch {batch_id}: Resuming from row {existing_rows}")
 
     batch_size = 5_000
-    with open(csv_path, "a", newline="") as fh:
-        writer = csv.writer(fh)
-        if not file_exists:
-            writer.writerow(headers)
-
+    with open_output_writer(
+        file_base,
+        headers,
+        compress=compress,
+        append=file_exists,
+    ) as writer:
         for i in range(max(0, existing_rows), count, batch_size):
             chunk_count = min(batch_size, count - i)
             batch_texts: list[str] = []
@@ -149,20 +154,27 @@ def _generate_transactions_chunk(
     dim: int,
     output_dir: str,
     fmt: str = "csv",
+    compress: bool = False,
 ) -> str:
     """Generate a chunk of transaction rows (called by ProcessPoolExecutor)."""
     random.seed(start_tx_id)
-    embedder = EmbeddingGenerator(provider, dim=dim)  # type: ignore[arg-type]
+    embedder = (
+        None if fmt == "neptune" else EmbeddingGenerator(provider, dim=dim)  # type: ignore[arg-type]
+    )
 
     tx_dir = os.path.join(output_dir, "transactions")
     os.makedirs(tx_dir, exist_ok=True)
 
     headers = get_headers("transaction", fmt)  # type: ignore[arg-type]
-    csv_path = os.path.join(tx_dir, f"transactions_{worker_id}_{batch_id}.csv")
+    file_base = os.path.join(tx_dir, f"transactions_{worker_id}_{batch_id}")
+    csv_path = f"{file_base}.csv"
+    final_path = output_path(file_base, compress=compress)
 
     # Resume support
     existing_rows = 0
-    file_exists = os.path.exists(csv_path)
+    file_exists = os.path.exists(final_path)
+    if compress and file_exists:
+        return f"Worker {worker_id} Batch {batch_id}: Skipped (already complete)"
     if file_exists:
         with open(csv_path) as fh:
             existing_rows = sum(1 for _ in fh) - 1
@@ -171,11 +183,12 @@ def _generate_transactions_chunk(
         print(f"  Worker {worker_id} Batch {batch_id}: Resuming from row {existing_rows}")
 
     embed_batch_size = 5_000
-    with open(csv_path, "a", newline="") as fh:
-        writer = csv.writer(fh)
-        if not file_exists:
-            writer.writerow(headers)
-
+    with open_output_writer(
+        file_base,
+        headers,
+        compress=compress,
+        append=file_exists,
+    ) as writer:
         for i in range(max(0, existing_rows), count, embed_batch_size):
             chunk_count = min(embed_batch_size, count - i)
             batch_texts: list[str] = []
@@ -203,13 +216,13 @@ def _generate_transactions_chunk(
                     row.insert(3, "TRANSFER")
                 batch_rows.append(row)
 
-            embeddings = embedder.generate(batch_texts)
-
             final_rows: list[list] = []
-            for idx, r in enumerate(batch_rows):
-                if fmt == "neptune":
-                    final_rows.append(r)
-                else:
+            if fmt == "neptune":
+                final_rows = batch_rows
+            else:
+                assert embedder is not None
+                embeddings = embedder.generate(batch_texts)
+                for idx, r in enumerate(batch_rows):
                     vec = embeddings[idx]
                     if isinstance(vec, np.ndarray):
                         vec = vec.tolist()
@@ -314,6 +327,7 @@ class FraudGraphGenerator:
                             cfg.embedding_dim,
                             cfg.output_dir,
                             cfg.output_format,
+                            cfg.compress,
                         )
                     )
             for f in tqdm(futures, total=len(futures), desc="Account batches"):
@@ -343,6 +357,7 @@ class FraudGraphGenerator:
                             cfg.embedding_dim,
                             cfg.output_dir,
                             cfg.output_format,
+                            cfg.compress,
                         )
                     )
             for f in tqdm(futures, total=len(futures), desc="Transaction batches"):
@@ -352,7 +367,11 @@ class FraudGraphGenerator:
         cfg = self.cfg
         print("\n[Phase 3] Generating fraud rings...")
 
-        embedder = EmbeddingGenerator(cfg.embedding_provider, dim=cfg.embedding_dim)
+        embedder = (
+            None
+            if cfg.output_format == "neptune"
+            else EmbeddingGenerator(cfg.embedding_provider, dim=cfg.embedding_dim)
+        )
         # cfg.num_fraud_rings is resolved to int in Config.__post_init__
         assert cfg.num_fraud_rings is not None
         fraud_gen = FraudRingGenerator(

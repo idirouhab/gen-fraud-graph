@@ -9,8 +9,9 @@ import csv
 import io
 import os
 import zipfile
-from collections.abc import Sequence
-from typing import Literal
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from typing import Any, Literal, TextIO
 
 
 def get_headers(
@@ -57,24 +58,85 @@ def write_output(
     Returns:
         The path of the written file.
     """
+    with open_output_writer(file_base_name, headers, compress=compress) as writer:
+        writer.writerows(rows)
+    return output_path(file_base_name, compress=compress)
+
+
+def output_path(file_base_name: str, *, compress: bool) -> str:
+    """Return the final CSV or ZIP path for an output base name."""
+    suffix = ".csv.zip" if compress else ".csv"
+    return f"{file_base_name}{suffix}"
+
+
+def csv_artifact_exists(csv_path: str) -> bool:
+    """Return whether a logical CSV exists plain or as ``.csv.zip``."""
+    return os.path.exists(csv_path) or os.path.exists(f"{csv_path}.zip")
+
+
+@contextmanager
+def open_csv_text(csv_path: str) -> Iterator[TextIO]:
+    """Open a logical CSV path, transparently reading a ZIP artifact."""
+    if os.path.exists(csv_path):
+        with open(csv_path, newline="") as fh:
+            yield fh
+        return
+
+    zip_path = f"{csv_path}.zip"
+    if not os.path.exists(zip_path):
+        raise FileNotFoundError(csv_path)
+    member_name = os.path.basename(csv_path)
+    with zipfile.ZipFile(zip_path) as archive:
+        try:
+            raw = archive.open(member_name)
+        except KeyError as exc:
+            raise ValueError(f"{zip_path} does not contain {member_name}") from exc
+        with raw, io.TextIOWrapper(raw, newline="") as fh:
+            yield fh
+
+
+@contextmanager
+def open_output_writer(
+    file_base_name: str,
+    headers: Sequence[str],
+    *,
+    compress: bool = False,
+    append: bool = False,
+) -> Iterator[Any]:
+    """Yield a CSV writer for a plain or atomically compressed artifact.
+
+    Compressed outputs are always written from scratch to a temporary ZIP and
+    moved into place only after the writer closes successfully. Plain outputs
+    may be appended for resumable shard generation.
+    """
     csv_filename = f"{file_base_name}.csv"
+    if not compress:
+        file_exists = os.path.exists(csv_filename)
+        mode = "a" if append else "w"
+        with open(csv_filename, mode, newline="") as fh:
+            writer = csv.writer(fh)
+            if not append or not file_exists:
+                writer.writerow(headers)
+            yield writer
+        return
 
-    if compress:
-        zip_filename = f"{file_base_name}.csv.zip"
-        buf = io.StringIO()
-        writer = csv.writer(buf)
-        writer.writerow(headers)
-        writer.writerows(rows)
-        with zipfile.ZipFile(zip_filename, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr(os.path.basename(csv_filename), buf.getvalue())
-        buf.close()
-        return zip_filename
-
-    with open(csv_filename, "w", newline="") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(headers)
-        writer.writerows(rows)
-    return csv_filename
+    if append:
+        raise ValueError("compressed CSV output does not support in-place append")
+    zip_filename = f"{csv_filename}.zip"
+    temporary_path = f"{zip_filename}.tmp"
+    try:
+        with (
+            zipfile.ZipFile(temporary_path, "w", zipfile.ZIP_DEFLATED) as archive,
+            archive.open(os.path.basename(csv_filename), "w") as raw,
+            io.TextIOWrapper(raw, newline="") as fh,
+        ):
+            writer = csv.writer(fh)
+            writer.writerow(headers)
+            yield writer
+        os.replace(temporary_path, zip_filename)
+    finally:
+        if os.path.exists(temporary_path):
+            os.remove(temporary_path)
 
 
 def append_csv(

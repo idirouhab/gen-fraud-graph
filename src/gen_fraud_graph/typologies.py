@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from gen_fraud_graph.embeddings import EmbeddingGenerator
-from gen_fraud_graph.exporters import get_headers, write_output
+from gen_fraud_graph.exporters import get_headers, open_output_writer
 
 # ---------------------------------------------------------------------------
 # Suspicious transaction descriptions used across typologies
@@ -97,7 +97,7 @@ class FraudRingGenerator:
         self,
         max_account_id: int,
         start_tx_id: int,
-        embedder: EmbeddingGenerator,
+        embedder: EmbeddingGenerator | None,
         output_dir: str,
         fmt: str = "csv",
         compress: bool = False,
@@ -123,9 +123,8 @@ class FraudRingGenerator:
             "involved_accounts",
         ]
 
-        tx_rows: list[list] = []
-        case_rows: list[list] = []
         current_tx_id = start_tx_id
+        num_fraud_transactions = 0
         # Allocate every ring's accounts up front from one pool of distinct
         # ids, then give each ring its own slice. Disjoint slices are the
         # default: overlapping ranges would merge two rings into a single
@@ -144,68 +143,73 @@ class FraudRingGenerator:
         pool_offset = 0
         used_accounts: list[int] = []  # earlier-ring ids for optional overlap
 
-        for pattern_id in tqdm(range(self.num_rings), desc="Generating fraud rings"):
-            depth = depths[pattern_id]
-            ring_ids = account_pool[pool_offset : pool_offset + depth]
-            pool_offset += depth
-
-            # Start from this ring's own disjoint slice of the account pool.
-            account_ids = list(ring_ids)
-
-            # At elevated hardness (ring_overlap > 0) deliberately merge with an
-            # earlier ring by sharing one account. This is opt-in and makes the
-            # detection problem harder; at ring_overlap == 0 every ring stays
-            # fully disjoint, preserving the clean cycle labels.
-            if used_accounts and random.random() < self.ring_overlap:
-                shared = random.choice(used_accounts)
-                if shared not in account_ids:
-                    account_ids[random.randrange(depth)] = shared
-
-            accounts = [f"acc_{a}" for a in account_ids]
-            used_accounts.extend(account_ids)
-            involved = "|".join(accounts)
-
-            batch_texts: list[str] = []
-            batch_rows: list[list] = []
-
-            for k in range(depth):
-                src = accounts[k]
-                dst = accounts[(k + 1) % depth]
-                desc = random.choice(self._descriptions)
-                batch_texts.append(desc)
-
-                row: list = [f"tx_{current_tx_id}", src, dst]
-                if fmt == "neptune":
-                    row.append("TRANSFER")
-                row.extend([self._jittered_amount(), "2024-01-01T12:00:00", desc])
-                batch_rows.append(row)
-                current_tx_id += 1
-
-            embeddings = embedder.generate(batch_texts)
-
-            for idx, r in enumerate(batch_rows):
-                if fmt == "neptune":
-                    tx_rows.append(r)
-                else:
-                    vec = embeddings[idx]
-                    if isinstance(vec, np.ndarray):
-                        vec = vec.tolist()
-                    tx_rows.append(r + ["|".join(map(str, vec))])
-
-            case_rows.append(
-                [
-                    f"pat_{pattern_id}",
-                    accounts[0],
-                    "cycle",
-                    depth,
-                    involved,
-                ]
-            )
-
         file_tx = os.path.join(fraud_dir, "transactions_fraud")
         file_cases = os.path.join(fraud_dir, "fraud_cases")
-        write_output(file_tx, headers_tx, tx_rows, compress=compress)
-        write_output(file_cases, headers_cases, case_rows, compress=compress)
+        with (
+            open_output_writer(file_tx, headers_tx, compress=compress) as tx_writer,
+            open_output_writer(file_cases, headers_cases, compress=compress) as case_writer,
+        ):
+            for pattern_id in tqdm(range(self.num_rings), desc="Generating fraud rings"):
+                depth = depths[pattern_id]
+                ring_ids = account_pool[pool_offset : pool_offset + depth]
+                pool_offset += depth
+
+                # Start from this ring's own disjoint slice of the account pool.
+                account_ids = list(ring_ids)
+
+                # At elevated hardness (ring_overlap > 0) deliberately merge with an
+                # earlier ring by sharing one account. This is opt-in and makes the
+                # detection problem harder; at ring_overlap == 0 every ring stays
+                # fully disjoint, preserving the clean cycle labels.
+                if used_accounts and random.random() < self.ring_overlap:
+                    shared = random.choice(used_accounts)
+                    if shared not in account_ids:
+                        account_ids[random.randrange(depth)] = shared
+
+                accounts = [f"acc_{a}" for a in account_ids]
+                used_accounts.extend(account_ids)
+                involved = "|".join(accounts)
+
+                batch_texts: list[str] = []
+                batch_rows: list[list] = []
+
+                for k in range(depth):
+                    src = accounts[k]
+                    dst = accounts[(k + 1) % depth]
+                    desc = random.choice(self._descriptions)
+                    batch_texts.append(desc)
+
+                    row: list = [f"tx_{current_tx_id}", src, dst]
+                    if fmt == "neptune":
+                        row.append("TRANSFER")
+                    row.extend([self._jittered_amount(), "2024-01-01T12:00:00", desc])
+                    batch_rows.append(row)
+                    current_tx_id += 1
+
+                if fmt == "neptune":
+                    final_rows = batch_rows
+                else:
+                    if embedder is None:
+                        raise ValueError("an embedding generator is required for CSV output")
+                    embeddings = embedder.generate(batch_texts)
+                    final_rows = []
+                    for idx, row in enumerate(batch_rows):
+                        vec = embeddings[idx]
+                        if isinstance(vec, np.ndarray):
+                            vec = vec.tolist()
+                        final_rows.append(row + ["|".join(map(str, vec))])
+
+                tx_writer.writerows(final_rows)
+                num_fraud_transactions += len(final_rows)
+                case_writer.writerow(
+                    [
+                        f"pat_{pattern_id}",
+                        accounts[0],
+                        "cycle",
+                        depth,
+                        involved,
+                    ]
+                )
 
         # Decoy legitimate high-value cycles go into the normal transaction
         # stream, never into fraud_cases.csv.
@@ -221,14 +225,14 @@ class FraudRingGenerator:
                 compress=compress,
             )
 
-        return len(tx_rows), current_tx_id
+        return num_fraud_transactions, current_tx_id
 
     def _generate_decoys(
         self,
         num_decoys: int,
         max_account_id: int,
         start_tx_id: int,
-        embedder: EmbeddingGenerator,
+        embedder: EmbeddingGenerator | None,
         output_dir: str,
         fmt: str = "csv",
         compress: bool = False,
@@ -247,42 +251,45 @@ class FraudRingGenerator:
         os.makedirs(tx_dir, exist_ok=True)
 
         headers_tx = get_headers("transaction", fmt)  # type: ignore[arg-type]
-        decoy_rows: list[list] = []
         current_tx_id = start_tx_id
-
-        for _ in range(num_decoys):
-            min_d, max_d = self.depth_range
-            depth = random.randint(min_d, max_d)
-            if max_account_id < depth + 1:
-                start_node = 0
-            else:
-                start_node = random.randint(0, max_account_id - depth - 1)
-            accounts = [f"acc_{start_node + d}" for d in range(depth)]
-
-            batch_texts: list[str] = []
-            batch_rows: list[list] = []
-            for k in range(depth):
-                src = accounts[k]
-                dst = accounts[(k + 1) % depth]
-                desc = random.choice(self._decoy_descriptions)
-                batch_texts.append(desc)
-                row: list = [f"tx_{current_tx_id}", src, dst]
-                if fmt == "neptune":
-                    row.append("TRANSFER")
-                row.extend([self._jittered_amount(), "2024-01-01T13:00:00", desc])
-                batch_rows.append(row)
-                current_tx_id += 1
-
-            embeddings = embedder.generate(batch_texts)
-            for idx, r in enumerate(batch_rows):
-                if fmt == "neptune":
-                    decoy_rows.append(r)
-                else:
-                    vec = embeddings[idx]
-                    if isinstance(vec, np.ndarray):
-                        vec = vec.tolist()
-                    decoy_rows.append(r + ["|".join(map(str, vec))])
-
         file_decoy = os.path.join(tx_dir, "transactions_decoy")
-        write_output(file_decoy, headers_tx, decoy_rows, compress=compress)
+
+        with open_output_writer(file_decoy, headers_tx, compress=compress) as writer:
+            for _ in range(num_decoys):
+                min_d, max_d = self.depth_range
+                depth = random.randint(min_d, max_d)
+                if max_account_id < depth + 1:
+                    start_node = 0
+                else:
+                    start_node = random.randint(0, max_account_id - depth - 1)
+                accounts = [f"acc_{start_node + d}" for d in range(depth)]
+
+                batch_texts: list[str] = []
+                batch_rows: list[list] = []
+                for k in range(depth):
+                    src = accounts[k]
+                    dst = accounts[(k + 1) % depth]
+                    desc = random.choice(self._decoy_descriptions)
+                    batch_texts.append(desc)
+                    row: list = [f"tx_{current_tx_id}", src, dst]
+                    if fmt == "neptune":
+                        row.append("TRANSFER")
+                    row.extend([self._jittered_amount(), "2024-01-01T13:00:00", desc])
+                    batch_rows.append(row)
+                    current_tx_id += 1
+
+                if fmt == "neptune":
+                    final_rows = batch_rows
+                else:
+                    if embedder is None:
+                        raise ValueError("an embedding generator is required for CSV output")
+                    embeddings = embedder.generate(batch_texts)
+                    final_rows = []
+                    for idx, row in enumerate(batch_rows):
+                        vec = embeddings[idx]
+                        if isinstance(vec, np.ndarray):
+                            vec = vec.tolist()
+                        final_rows.append(row + ["|".join(map(str, vec))])
+                writer.writerows(final_rows)
+
         return current_tx_id

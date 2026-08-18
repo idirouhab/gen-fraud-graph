@@ -87,6 +87,25 @@ class TestTypologiesExtra:
             header = next(csv.reader(fh))
         assert "~from" in header
 
+    def test_neptune_fraud_and_decoys_skip_embeddings(self, tmp_dir):
+        class SpyEmbedder:
+            calls = 0
+
+            def generate(self, texts):
+                self.calls += 1
+                return []
+
+        emb = SpyEmbedder()
+        gen = FraudRingGenerator(num_rings=2, depth_range=(3, 3), decoy_ratio=1.0)
+        gen.generate(
+            max_account_id=50,
+            start_tx_id=0,
+            embedder=emb,  # type: ignore[arg-type]
+            output_dir=tmp_dir,
+            fmt="neptune",
+        )
+        assert emb.calls == 0
+
     def test_oversubscribed_rings_raise(self, tmp_dir):
         """When the rings need more distinct accounts than exist they can't be
         packed disjointly, so generate() must raise rather than emit rings that

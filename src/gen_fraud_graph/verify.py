@@ -10,6 +10,8 @@ import os
 import sys
 from collections import defaultdict
 
+from gen_fraud_graph.exporters import csv_artifact_exists, open_csv_text
+
 
 def verify_fraud_patterns(
     fraud_cases_path: str,
@@ -27,13 +29,13 @@ def verify_fraud_patterns(
     """
     # Build edge set from fraud transactions
     fraud_tx_path = os.path.join(os.path.dirname(fraud_cases_path), "transactions_fraud.csv")
-    if not os.path.exists(fraud_tx_path):
+    if not csv_artifact_exists(fraud_tx_path):
         print(f"ERROR: {fraud_tx_path} not found", file=sys.stderr)
         return False
 
     print("Loading fraud transaction edges...")
     edges: dict[str, set[str]] = defaultdict(set)
-    with open(fraud_tx_path) as fh:
+    with open_csv_text(fraud_tx_path) as fh:
         reader = csv.DictReader(fh)
         for row in reader:
             src = row.get("src_id") or row.get("~from", "")
@@ -43,7 +45,7 @@ def verify_fraud_patterns(
 
     print("Verifying fraud cases...")
     all_valid = True
-    with open(fraud_cases_path) as fh:
+    with open_csv_text(fraud_cases_path) as fh:
         reader = csv.DictReader(fh)
         for row in reader:
             pattern_id = row["pattern_id"]
@@ -83,7 +85,7 @@ def main() -> None:
     args = parser.parse_args()
 
     cases = os.path.join(args.data_dir, "fraud", "fraud_cases.csv")
-    if not os.path.exists(cases):
+    if not csv_artifact_exists(cases):
         print(f"ERROR: {cases} not found. Run gen-fraud-graph first.", file=sys.stderr)
         sys.exit(1)
 

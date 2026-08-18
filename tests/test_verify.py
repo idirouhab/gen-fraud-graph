@@ -11,7 +11,9 @@ import sys
 
 import pytest
 
+from gen_fraud_graph.embeddings import EmbeddingGenerator
 from gen_fraud_graph.generator import FraudGraphGenerator
+from gen_fraud_graph.typologies import FraudRingGenerator
 from gen_fraud_graph.verify import main as verify_main
 from gen_fraud_graph.verify import verify_fraud_patterns
 
@@ -65,3 +67,15 @@ class TestVerifyExtra:
         with pytest.raises(SystemExit) as exc:
             verify_main()
         assert exc.value.code == 0
+
+    def test_compressed_fraud_artifacts_verify(self, tmp_dir):
+        generator = FraudRingGenerator(num_rings=2, depth_range=(3, 3))
+        generator.generate(
+            max_account_id=50,
+            start_tx_id=0,
+            embedder=EmbeddingGenerator("fake", dim=4),
+            output_dir=tmp_dir,
+            compress=True,
+        )
+        cases = os.path.join(tmp_dir, "fraud", "fraud_cases.csv")
+        assert verify_fraud_patterns(cases, tmp_dir)

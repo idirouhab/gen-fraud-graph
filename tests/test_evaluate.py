@@ -32,6 +32,7 @@ from gen_fraud_graph.evaluate import (
     main,
     run_cli,
 )
+from gen_fraud_graph.exporters import write_output
 from gen_fraud_graph.typologies import FraudRingGenerator
 
 
@@ -286,6 +287,32 @@ def test_evaluate_dataset_end_to_end(tmp_dir):
         fh.write("acc_1\nacc_2\n")
     m = evaluate_dataset(tmp_dir, flagged)
     assert m["account"]["f1"] == pytest.approx(1.0)
+
+
+def test_evaluate_dataset_reads_compressed_artifacts(tmp_dir):
+    fraud_dir = os.path.join(tmp_dir, "fraud")
+    account_dir = os.path.join(tmp_dir, "accounts")
+    os.makedirs(fraud_dir)
+    os.makedirs(account_dir)
+    write_output(
+        os.path.join(fraud_dir, "fraud_cases"),
+        ["pattern_id", "start_acc_id", "pattern_type", "depth", "involved_accounts"],
+        [["pat_0", "acc_1", "cycle", 2, "acc_1|acc_2"]],
+        compress=True,
+    )
+    write_output(
+        os.path.join(account_dir, "accounts_0_0"),
+        ["account_id"],
+        [["acc_1"], ["acc_2"], ["acc_3"]],
+        compress=True,
+    )
+    flagged = os.path.join(tmp_dir, "flagged.txt")
+    with open(flagged, "w") as fh:
+        fh.write("acc_1\nacc_2\n")
+
+    metrics = evaluate_dataset(tmp_dir, flagged)
+    assert metrics["account"]["f1"] == pytest.approx(1.0)
+    assert metrics["confusion"]["true_negatives"] == 1
 
 
 # ---------------------------------------------------------------------------
