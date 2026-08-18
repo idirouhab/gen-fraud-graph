@@ -10,6 +10,8 @@ import os
 import sys
 from collections import defaultdict
 
+from gen_fraud_graph.ground_truth import load_fraud_cases
+
 
 def verify_fraud_patterns(
     fraud_cases_path: str,
@@ -43,23 +45,23 @@ def verify_fraud_patterns(
 
     print("Verifying fraud cases...")
     all_valid = True
-    with open(fraud_cases_path) as fh:
-        reader = csv.DictReader(fh)
-        for row in reader:
-            pattern_id = row["pattern_id"]
-            accounts = row["involved_accounts"].split("|")
-            depth = int(row["depth"])
+    try:
+        cases = load_fraud_cases(fraud_cases_path)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return False
 
-            # Check that the cycle edges exist
-            for k in range(depth):
-                src = accounts[k]
-                dst = accounts[(k + 1) % depth]
-                if dst not in edges.get(src, set()):
-                    print(f"  FAIL: {pattern_id} — missing edge {src} -> {dst}")
-                    all_valid = False
-                    break
-            else:
-                continue
+    for case in cases:
+        # Check that the cycle edges exist.
+        for k in range(case.depth):
+            src = case.accounts[k]
+            dst = case.accounts[(k + 1) % case.depth]
+            if dst not in edges.get(src, set()):
+                print(f"  FAIL: {case.pattern_id} — missing edge {src} -> {dst}")
+                all_valid = False
+                break
+        else:
+            continue
 
     if all_valid:
         print("All fraud patterns verified successfully.")

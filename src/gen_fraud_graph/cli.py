@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None) -> None:
         help="Difficulty preset controlling how hard the fraud data is to "
         "separate by trivial heuristics. 'low' (default) is backward "
         "compatible. 'medium'/'high' jitter fraud amounts, overlap rings, and "
-        "inject decoy legitimate high-value cycles. Default: low.",
+        "inject decoys while sharing timestamp/description support. Default: low.",
     )
 
     args = parser.parse_args(argv)

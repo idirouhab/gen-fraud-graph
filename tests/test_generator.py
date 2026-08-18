@@ -67,6 +67,27 @@ class TestGeneratorWorkers:
             header = next(csv.reader(fh))
         assert "~from" in header
 
+    def test_high_hardness_normal_features_use_shared_support(self, tmp_dir):
+        from gen_fraud_graph.features import HARDENED_DESCRIPTIONS, HARDENED_TIMESTAMPS
+
+        _generate_transactions_chunk(
+            0,
+            0,
+            0,
+            50,
+            100,
+            "fake",
+            4,
+            tmp_dir,
+            "csv",
+            True,
+        )
+        path = os.path.join(tmp_dir, "transactions", "transactions_0_0.csv")
+        with open(path, newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        assert {row["description"] for row in rows} <= set(HARDENED_DESCRIPTIONS)
+        assert {row["timestamp"] for row in rows} <= set(HARDENED_TIMESTAMPS)
+
     def test_transactions_chunk_resume_complete(self, tmp_dir):
         _generate_transactions_chunk(0, 0, 0, 5, 50, "fake", 16, tmp_dir, "csv")
         msg = _generate_transactions_chunk(0, 0, 0, 5, 50, "fake", 16, tmp_dir, "csv")

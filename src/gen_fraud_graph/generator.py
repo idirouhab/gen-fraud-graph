@@ -16,25 +16,12 @@ from tqdm import tqdm
 from gen_fraud_graph.config import Config
 from gen_fraud_graph.embeddings import EmbeddingGenerator
 from gen_fraud_graph.exporters import get_headers
+from gen_fraud_graph.features import (
+    HARDENED_DESCRIPTIONS,
+    HARDENED_TIMESTAMPS,
+    NORMAL_DESCRIPTIONS,
+)
 from gen_fraud_graph.typologies import FraudRingGenerator
-
-# ---------------------------------------------------------------------------
-# Normal transaction descriptions
-# ---------------------------------------------------------------------------
-
-NORMAL_DESCRIPTIONS: list[str] = [
-    "grocery store purchase",
-    "salary deposit",
-    "utility bill payment",
-    "online subscription",
-    "restaurant payment",
-    "atm withdrawal",
-    "peer to peer transfer",
-    "insurance premium",
-    "mortgage payment",
-    "investment deposit",
-]
-
 
 # ---------------------------------------------------------------------------
 # Workload planning helpers
@@ -149,6 +136,7 @@ def _generate_transactions_chunk(
     dim: int,
     output_dir: str,
     fmt: str = "csv",
+    feature_overlap: bool = False,
 ) -> str:
     """Generate a chunk of transaction rows (called by ProcessPoolExecutor)."""
     random.seed(start_tx_id)
@@ -188,15 +176,20 @@ def _generate_transactions_chunk(
                 while src == dst:
                     dst = f"acc_{random.randint(0, total_accounts - 1)}"
 
-                desc = random.choice(NORMAL_DESCRIPTIONS)
+                descriptions = HARDENED_DESCRIPTIONS if feature_overlap else NORMAL_DESCRIPTIONS
+                desc = random.choice(descriptions)
                 batch_texts.append(desc)
+
+                timestamp = (
+                    random.choice(HARDENED_TIMESTAMPS) if feature_overlap else "2024-01-01T10:00:00"
+                )
 
                 row: list = [
                     f"tx_{tx_uid}",
                     src,
                     dst,
                     round(random.uniform(10, 500), 2),
-                    "2024-01-01T10:00:00",
+                    timestamp,
                     desc,
                 ]
                 if fmt == "neptune":
@@ -343,6 +336,7 @@ class FraudGraphGenerator:
                             cfg.embedding_dim,
                             cfg.output_dir,
                             cfg.output_format,
+                            cfg.hardness != "low",
                         )
                     )
             for f in tqdm(futures, total=len(futures), desc="Transaction batches"):
@@ -361,6 +355,7 @@ class FraudGraphGenerator:
             amount_jitter=cfg.amount_jitter,
             ring_overlap=cfg.ring_overlap,
             decoy_ratio=cfg.decoy_ratio,
+            feature_overlap=cfg.hardness != "low",
         )
         n_tx, _ = fraud_gen.generate(
             max_account_id=cfg.num_accounts,

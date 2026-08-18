@@ -53,6 +53,22 @@ class TestVerifyExtra:
             w.writerow(["pat_0", "acc_0", "cycle", 3, "acc_0|acc_1|acc_2"])
         assert verify_fraud_patterns(cases, tmp_dir) is False
 
+    def test_malformed_ground_truth_is_rejected(self, tmp_dir, capsys):
+        tx = os.path.join(tmp_dir, "transactions_fraud.csv")
+        cases = os.path.join(tmp_dir, "fraud_cases.csv")
+        with open(tx, "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["tx_id", "src_id", "dst_id"])
+            w.writerow(["tx_0", "acc_0", "acc_1"])
+            w.writerow(["tx_1", "acc_1", "acc_0"])
+        with open(cases, "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["pattern_id", "start_acc_id", "pattern_type", "depth", "involved_accounts"])
+            w.writerow(["pat_0", "acc_0", "cycle", 2, "acc_0|acc_1|EXTRA"])
+
+        assert verify_fraud_patterns(cases, tmp_dir) is False
+        assert "depth" in capsys.readouterr().err
+
     def test_cli_main_missing_cases(self, tmp_dir, monkeypatch):
         monkeypatch.setattr(sys, "argv", ["verify", "--data-dir", tmp_dir])
         with pytest.raises(SystemExit) as exc:

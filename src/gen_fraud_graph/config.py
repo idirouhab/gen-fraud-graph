@@ -49,8 +49,9 @@ class Config:
             heuristics.  ``"low"`` (the default) is backward compatible: fraud
             edges keep a single sentinel amount, rings are disjoint, and no
             decoy cycles are injected.  Higher levels jitter fraud amounts,
-            overlap rings, and inject legitimate high-value (decoy) cycles so
-            that pure amount-thresholding and pure cycle-topology each fail.
+            overlap rings, inject legitimate high-value (decoy) cycles, and
+            sample timestamps/descriptions from shared class support so trivial
+            single-feature rules do not reveal fraud labels perfectly.
     """
 
     scale_factor: float = 1.0

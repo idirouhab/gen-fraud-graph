@@ -32,6 +32,7 @@ from gen_fraud_graph.evaluate import (
     main,
     run_cli,
 )
+from gen_fraud_graph.features import HARDENED_DESCRIPTIONS, HARDENED_TIMESTAMPS
 from gen_fraud_graph.typologies import FraudRingGenerator
 
 
@@ -55,8 +56,9 @@ def test_evaluate_known_fixture():
     (missed). One spurious flag x1 (a false positive).
 
     Account level: tp=3, fp=1, fn=4 -> precision 0.75, recall 3/7, f1 6/11.
-    Ring level (threshold 1.0): 1 of 2 rings detected; ring_fp = acc_fp = 1
-    -> precision 0.5, recall 0.5, f1 0.5.
+    Ring level (threshold 1.0): 1 of 2 rings detected -> recall 0.5.
+    Precision/F1 are undefined because the input contains accounts, not
+    predicted ring candidates.
     """
     rings = [
         FraudRing("R1", frozenset({"a1", "a2", "a3"})),
@@ -75,9 +77,9 @@ def test_evaluate_known_fixture():
 
     assert m["ring"]["detected"] == 1
     assert m["ring"]["total"] == 2
-    assert m["ring"]["precision"] == pytest.approx(0.5)
+    assert m["ring"]["precision"] is None
     assert m["ring"]["recall"] == pytest.approx(0.5)
-    assert m["ring"]["f1"] == pytest.approx(0.5)
+    assert m["ring"]["f1"] is None
 
 
 def test_evaluate_partial_ring_threshold():
@@ -90,6 +92,16 @@ def test_evaluate_partial_ring_threshold():
 
     lenient = evaluate(rings, flagged, ring_threshold=0.5)
     assert lenient["ring"]["detected"] == 1
+
+
+def test_ring_recall_does_not_mix_in_account_false_positives():
+    rings = [FraudRing("R1", frozenset({"a1", "a2"}))]
+    exact = evaluate(rings, {"a1", "a2"})
+    with_spurious_accounts = evaluate(rings, {"a1", "a2", "x1", "x2"})
+
+    assert exact["ring"]["recall"] == with_spurious_accounts["ring"]["recall"] == 1.0
+    assert exact["ring"]["precision"] is None
+    assert with_spurious_accounts["ring"]["f1"] is None
 
 
 def test_evaluate_perfect_detection():
@@ -162,6 +174,36 @@ def test_load_flagged_accounts_edge_csv(tmp_dir):
         w.writerow(["acc_2", "acc_3", "9999.00"])
         w.writerow(["", "acc_4", "0"])  # blank src is ignored, dst still flagged
     assert load_flagged_accounts(csv_path) == {"acc_1", "acc_2", "acc_3", "acc_4"}
+
+
+def test_load_flagged_accounts_neptune_edge_csv(tmp_dir):
+    """Neptune edge IDs are not account IDs; both endpoint columns are loaded."""
+    csv_path = os.path.join(tmp_dir, "neptune_edges.csv")
+    with open(csv_path, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["~id", "~from", "~to", "~label"])
+        w.writerow(["tx_1", "acc_1", "acc_2", "TRANSFER"])
+    assert load_flagged_accounts(csv_path) == {"acc_1", "acc_2"}
+
+
+@pytest.mark.parametrize(
+    "row, error",
+    [
+        (["pat_0", "acc_1", "cycle", "3", "acc_1|acc_2|acc_3|EXTRA"], "depth"),
+        (["pat_0", "acc_1", "cycle", "3", "acc_1|acc_2"], "depth"),
+        (["pat_0", "acc_2", "cycle", "2", "acc_1|acc_2"], "start_acc_id"),
+        (["pat_0", "acc_1", "path", "2", "acc_1|acc_2"], "pattern_type"),
+        (["pat_0", "acc_1", "cycle", "2", "acc_1|acc_1"], "unique"),
+    ],
+)
+def test_load_fraud_rings_rejects_malformed_ground_truth(tmp_dir, row, error):
+    path = os.path.join(tmp_dir, "fraud_cases.csv")
+    with open(path, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["pattern_id", "start_acc_id", "pattern_type", "depth", "involved_accounts"])
+        w.writerow(row)
+    with pytest.raises(ValueError, match=error):
+        load_fraud_rings(path)
 
 
 def test_load_flagged_accounts_csv_without_header(tmp_dir):
@@ -319,6 +361,7 @@ def test_generator_high_hardness_emits_decoys(tmp_dir):
         amount_jitter=0.5,
         ring_overlap=0.5,
         decoy_ratio=1.0,
+        feature_overlap=True,
     )
     embedder = EmbeddingGenerator(provider="fake")
     gen.generate(
@@ -336,8 +379,20 @@ def test_generator_high_hardness_emits_decoys(tmp_dir):
     fraud_tx = os.path.join(tmp_dir, "fraud", "transactions_fraud.csv")
     with open(fraud_tx, newline="") as fh:
         reader = csv.DictReader(fh)
-        amounts = {row["amount"] for row in reader if row.get("amount")}
+        fraud_rows = list(reader)
+        amounts = {row["amount"] for row in fraud_rows if row.get("amount")}
     assert len(amounts) > 1, "jitter should spread fraud amounts across many values"
+
+    with open(decoy_path, newline="") as fh:
+        decoy_rows = list(csv.DictReader(fh))
+    fraud_descriptions = {row["description"] for row in fraud_rows}
+    decoy_descriptions = {row["description"] for row in decoy_rows}
+    fraud_timestamps = {row["timestamp"] for row in fraud_rows}
+    decoy_timestamps = {row["timestamp"] for row in decoy_rows}
+    assert fraud_descriptions <= set(HARDENED_DESCRIPTIONS)
+    assert decoy_descriptions <= set(HARDENED_DESCRIPTIONS)
+    assert fraud_timestamps <= set(HARDENED_TIMESTAMPS)
+    assert decoy_timestamps <= set(HARDENED_TIMESTAMPS)
 
 
 def test_low_hardness_is_backward_compatible(tmp_dir):

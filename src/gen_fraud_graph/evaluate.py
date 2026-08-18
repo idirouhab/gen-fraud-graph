@@ -5,14 +5,15 @@
 
 The generator's stated purpose is to benchmark fraud detectors, but it ships no
 scoring.  This module closes that gap: given a generated dataset directory and a
-set of detector-flagged account ids (or flagged edges), it computes precision,
-recall and F1 at two granularities:
+set of detector-flagged account ids (or flagged edges), it computes:
 
 * **Account level**: does the detector flag the individual accounts that take
   part in a fraud ring?
-* **Ring level**: is a whole fraud ring considered detected?  A ring counts as
-  detected when at least a configurable fraction (``ring_threshold``, default
-  ``1.0`` meaning all) of its involved accounts are flagged.
+* **Ring level**: recall/coverage of whole fraud rings. A ring counts as detected
+  when at least a configurable fraction (``ring_threshold``, default ``1.0``
+  meaning all) of its involved accounts are flagged. Precision and F1 are not
+  defined unless detector output identifies predicted rings rather than only
+  accounts, so they are returned as ``None``.
 
 Ground truth is read from ``<data>/fraud/fraud_cases.csv`` whose schema is
 ``pattern_id,start_acc_id,pattern_type,depth,involved_accounts`` with
@@ -27,6 +28,8 @@ import os
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
+
+from gen_fraud_graph.ground_truth import load_fraud_cases
 
 
 @dataclass(frozen=True)
@@ -51,14 +54,10 @@ def load_fraud_rings(fraud_cases_path: str) -> list[FraudRing]:
     Returns:
         A list of :class:`FraudRing`.
     """
-    rings: list[FraudRing] = []
-    with open(fraud_cases_path, newline="") as fh:
-        reader = csv.DictReader(fh)
-        for row in reader:
-            involved = row.get("involved_accounts", "")
-            accounts = frozenset(a for a in involved.split("|") if a)
-            rings.append(FraudRing(pattern_id=row["pattern_id"], accounts=accounts))
-    return rings
+    return [
+        FraudRing(pattern_id=case.pattern_id, accounts=frozenset(case.accounts))
+        for case in load_fraud_cases(fraud_cases_path)
+    ]
 
 
 def load_flagged_accounts(flagged_path: str) -> set[str]:
@@ -84,7 +83,11 @@ def load_flagged_accounts(flagged_path: str) -> set[str]:
         if has_comma:
             reader = csv.DictReader(fh)
             fieldnames = reader.fieldnames or []
-            id_cols = [c for c in fieldnames if c in ("account_id", "src_id", "dst_id", "id")]
+            id_cols = [
+                c
+                for c in fieldnames
+                if c in ("account_id", "src_id", "dst_id", "~from", "~to", "id")
+            ]
             if id_cols:
                 for row in reader:
                     for col in id_cols:
@@ -161,9 +164,8 @@ def evaluate(
             negatives.  When *None*, ``true_negatives`` is reported as *None*.
 
     Returns:
-        A metrics dict with ``account`` and ``ring`` sub-dicts (each carrying
-        precision/recall/f1 and tp/fp/fn counts) plus a top-level
-        ``confusion`` summary and the ``ring_threshold`` used.
+        A metrics dict with account-level precision/recall/F1, ring-level
+        recall/coverage, a top-level confusion summary, and the threshold used.
     """
     if not 0.0 < ring_threshold <= 1.0:
         raise ValueError(f"ring_threshold must be in (0, 1], got {ring_threshold}")
@@ -189,11 +191,11 @@ def evaluate(
             detected += 1
     ring_tp = detected
     ring_fn = len(rings) - detected
-    # A flagged account that belongs to no fraud ring is a ring-level false
-    # positive at the account-of-interest granularity; we report it as the count
-    # of flagged non-fraud accounts so a precision can be derived.
-    ring_fp = acc_fp
-    ring_p, ring_r, ring_f1 = _prf(ring_tp, ring_fp, ring_fn)
+    # Account-only detector output does not identify predicted rings, so there
+    # is no well-defined ring-level false-positive count. Report ring recall
+    # (coverage) and leave precision/F1 explicitly unavailable rather than
+    # mixing detected-ring counts with false-positive account counts.
+    ring_r = ring_tp / len(rings) if rings else 0.0
 
     true_negatives: int | None
     if account_universe is not None:
@@ -212,9 +214,9 @@ def evaluate(
             "false_negatives": acc_fn,
         },
         "ring": {
-            "precision": ring_p,
+            "precision": None,
             "recall": ring_r,
-            "f1": ring_f1,
+            "f1": None,
             "detected": ring_tp,
             "missed": ring_fn,
             "total": len(rings),
@@ -335,9 +337,9 @@ def _print_summary(metrics: dict) -> None:
         f"{acc['false_negatives']}"
     )
     print(f"Ring level (threshold {ring['threshold']}):")
-    print(f"  precision : {ring['precision']:.4f}")
+    print("  precision : n/a (account-only predictions do not define predicted rings)")
     print(f"  recall    : {ring['recall']:.4f}")
-    print(f"  f1        : {ring['f1']:.4f}")
+    print("  f1        : n/a")
     print(f"  detected  : {ring['detected']}/{ring['total']}")
     tn = conf["true_negatives"]
     print(

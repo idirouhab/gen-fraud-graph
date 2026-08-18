@@ -114,3 +114,32 @@ class TestTypologiesExtra:
             compress=True,
         )
         assert os.path.exists(os.path.join(tmp_dir, "fraud", "fraud_cases.csv.zip"))
+
+    def test_decoys_never_reference_missing_accounts(self, tmp_dir):
+        emb = EmbeddingGenerator("fake", dim=4)
+        gen = FraudRingGenerator(num_rings=0, depth_range=(2, 5))
+        gen._generate_decoys(
+            num_decoys=1,
+            max_account_id=2,
+            start_tx_id=0,
+            embedder=emb,
+            output_dir=tmp_dir,
+        )
+
+        path = os.path.join(tmp_dir, "transactions", "transactions_decoy.csv")
+        with open(path, newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        endpoints = {row[column] for row in rows for column in ("src_id", "dst_id")}
+        assert endpoints <= {"acc_0", "acc_1"}
+
+    def test_decoys_reject_too_few_accounts(self, tmp_dir):
+        emb = EmbeddingGenerator("fake", dim=4)
+        gen = FraudRingGenerator(num_rings=0, depth_range=(2, 5))
+        with pytest.raises(ValueError, match="at least 2 accounts"):
+            gen._generate_decoys(
+                num_decoys=1,
+                max_account_id=1,
+                start_tx_id=0,
+                embedder=emb,
+                output_dir=tmp_dir,
+            )

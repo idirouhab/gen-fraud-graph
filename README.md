@@ -106,6 +106,7 @@ gen-fraud-graph --scale 1.0 --workers 24 --skip-accounts --output ./data
 | `--fraud-rings` | auto | Number of fraud rings. Default: auto-scaled from `--scale`. |
 | `--compress` | off | ZIP-compress output CSV files. |
 | `--skip-accounts` | off | Skip account generation (useful when resuming). |
+| `--hardness` | `low` | Difficulty preset. Medium/high overlap amount, topology, timestamp, and description signals. |
 
 ### Python API
 
@@ -132,6 +133,14 @@ generator.run()
 ```bash
 python -m gen_fraud_graph.verify --data-dir ./data
 ```
+
+### Evaluate Detector Output
+
+```bash
+gen-fraud-graph-evaluate --data ./data --flagged ./flagged_accounts.csv
+```
+
+Account-level output includes precision, recall, F1, and confusion counts. Ring-level output reports recall/coverage at the selected threshold. Ring precision and F1 are shown as unavailable because account-only detector output does not define predicted ring candidates or a ring-level false-positive count.
 
 ---
 
@@ -207,8 +216,11 @@ gen_fraud_graph/
 │   ├── cli.py            # CLI (gen-fraud-graph command)
 │   ├── config.py         # Configuration dataclass
 │   ├── embeddings.py     # Embedding providers (fake/local/openai)
+│   ├── evaluate.py       # Account and ring-recall evaluation harness
 │   ├── exporters.py      # CSV/ZIP output writers
+│   ├── features.py       # Shared transaction feature vocabularies
 │   ├── generator.py      # Core 3-phase pipeline orchestrator
+│   ├── ground_truth.py   # Fraud-case loading and validation
 │   ├── typologies.py     # Fraud ring generator
 │   └── verify.py         # Pattern verification utility
 ├── tests/

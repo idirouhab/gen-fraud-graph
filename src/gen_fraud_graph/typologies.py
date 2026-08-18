@@ -12,37 +12,12 @@ import numpy as np
 
 from gen_fraud_graph.embeddings import EmbeddingGenerator
 from gen_fraud_graph.exporters import get_headers, write_output
-
-# ---------------------------------------------------------------------------
-# Suspicious transaction descriptions used across typologies
-# ---------------------------------------------------------------------------
-
-SUSPICIOUS_DESCRIPTIONS: list[str] = [
-    "offshore transfer to tax haven",
-    "structuring deposit below threshold",
-    "rapid movement of funds between accounts",
-    "shell company payment",
-    "layered transfer via intermediary",
-    "round-trip transaction",
-    "dormant account sudden activity",
-    "high-value cross-border wire",
-]
-
-# Descriptions used by decoy LEGITIMATE high-value cycles.  These are normal,
-# benign business flows that happen to form a cycle and carry a large amount.
-# Their purpose is to defeat pure amount-thresholding (they look high-value)
-# and pure cycle-topology (they are cycles) without being fraud.
-DECOY_DESCRIPTIONS: list[str] = [
-    "supplier invoice settlement",
-    "intercompany treasury sweep",
-    "payroll batch funding",
-    "merchant settlement payout",
-    "loan disbursement",
-    "dividend distribution",
-    "property purchase completion",
-    "fleet lease payment",
-]
-
+from gen_fraud_graph.features import (
+    DECOY_DESCRIPTIONS,
+    HARDENED_DESCRIPTIONS,
+    HARDENED_TIMESTAMPS,
+    SUSPICIOUS_DESCRIPTIONS,
+)
 
 # ---------------------------------------------------------------------------
 # Fraud ring generator (cyclic money-laundering patterns)
@@ -74,6 +49,9 @@ class FraudRingGenerator:
             NOT recorded in ``fraud_cases.csv``.  They defeat pure
             amount-thresholding (they look high-value) and pure cycle-topology
             (they are cycles) without being fraud.
+        feature_overlap: If true, normal/fraud/decoy descriptions and timestamps
+            are sampled from the same support so exact feature values do not
+            reveal labels perfectly at medium/high hardness.
     """
 
     num_rings: int = 100
@@ -82,8 +60,9 @@ class FraudRingGenerator:
     amount_jitter: float = 0.0
     ring_overlap: float = 0.0
     decoy_ratio: float = 0.0
-    _descriptions: list[str] = field(default_factory=lambda: SUSPICIOUS_DESCRIPTIONS)
-    _decoy_descriptions: list[str] = field(default_factory=lambda: DECOY_DESCRIPTIONS)
+    feature_overlap: bool = False
+    _descriptions: list[str] = field(default_factory=lambda: list(SUSPICIOUS_DESCRIPTIONS))
+    _decoy_descriptions: list[str] = field(default_factory=lambda: list(DECOY_DESCRIPTIONS))
 
     def _jittered_amount(self) -> float:
         """Return the fraud amount with optional relative jitter applied."""
@@ -171,13 +150,20 @@ class FraudRingGenerator:
             for k in range(depth):
                 src = accounts[k]
                 dst = accounts[(k + 1) % depth]
-                desc = random.choice(self._descriptions)
+                descriptions = HARDENED_DESCRIPTIONS if self.feature_overlap else self._descriptions
+                desc = random.choice(descriptions)
                 batch_texts.append(desc)
+
+                timestamp = (
+                    random.choice(HARDENED_TIMESTAMPS)
+                    if self.feature_overlap
+                    else "2024-01-01T12:00:00"
+                )
 
                 row: list = [f"tx_{current_tx_id}", src, dst]
                 if fmt == "neptune":
                     row.append("TRANSFER")
-                row.extend([self._jittered_amount(), "2024-01-01T12:00:00", desc])
+                row.extend([self._jittered_amount(), timestamp, desc])
                 batch_rows.append(row)
                 current_tx_id += 1
 
@@ -252,24 +238,36 @@ class FraudRingGenerator:
 
         for _ in range(num_decoys):
             min_d, max_d = self.depth_range
-            depth = random.randint(min_d, max_d)
-            if max_account_id < depth + 1:
-                start_node = 0
-            else:
-                start_node = random.randint(0, max_account_id - depth - 1)
-            accounts = [f"acc_{start_node + d}" for d in range(depth)]
+            max_valid_depth = min(max_d, max_account_id)
+            if max_valid_depth < min_d:
+                raise ValueError(
+                    f"decoy cycles need at least {min_d} accounts but only "
+                    f"{max_account_id} exist"
+                )
+            depth = random.randint(min_d, max_valid_depth)
+            accounts = [
+                f"acc_{account_id}" for account_id in random.sample(range(max_account_id), depth)
+            ]
 
             batch_texts: list[str] = []
             batch_rows: list[list] = []
             for k in range(depth):
                 src = accounts[k]
                 dst = accounts[(k + 1) % depth]
-                desc = random.choice(self._decoy_descriptions)
+                descriptions = (
+                    HARDENED_DESCRIPTIONS if self.feature_overlap else self._decoy_descriptions
+                )
+                desc = random.choice(descriptions)
                 batch_texts.append(desc)
+                timestamp = (
+                    random.choice(HARDENED_TIMESTAMPS)
+                    if self.feature_overlap
+                    else "2024-01-01T13:00:00"
+                )
                 row: list = [f"tx_{current_tx_id}", src, dst]
                 if fmt == "neptune":
                     row.append("TRANSFER")
-                row.extend([self._jittered_amount(), "2024-01-01T13:00:00", desc])
+                row.extend([self._jittered_amount(), timestamp, desc])
                 batch_rows.append(row)
                 current_tx_id += 1
 
