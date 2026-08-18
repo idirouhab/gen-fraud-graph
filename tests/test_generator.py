@@ -8,6 +8,8 @@ from __future__ import annotations
 import csv
 import os
 
+import pytest
+
 from gen_fraud_graph.generator import (
     FraudGraphGenerator,
     _generate_accounts_chunk,
@@ -59,6 +61,33 @@ class TestGeneratorWorkers:
         msg = _generate_transactions_chunk(0, 0, 0, 20, 100, "fake", 16, tmp_dir, "csv")
         assert "Generated" in msg
         assert os.path.exists(os.path.join(tmp_dir, "transactions", "transactions_0_0.csv"))
+
+    def test_transactions_have_distinct_endpoints(self, tmp_dir):
+        _generate_transactions_chunk(0, 0, 0, 100, 2, "fake", 16, tmp_dir, "csv")
+        path = os.path.join(tmp_dir, "transactions", "transactions_0_0.csv")
+        with open(path) as fh:
+            rows = csv.DictReader(fh)
+            assert all(row["src_id"] != row["dst_id"] for row in rows)
+
+    def test_transaction_worker_rejects_single_account_without_sampling(self, tmp_dir, monkeypatch):
+        import gen_fraud_graph.generator as generator_module
+
+        def fail_if_sampled(*args, **kwargs):
+            raise AssertionError("endpoint sampling should not start")
+
+        monkeypatch.setattr(generator_module.random, "randrange", fail_if_sampled)
+        with pytest.raises(ValueError, match="at least 2 accounts"):
+            _generate_transactions_chunk(0, 0, 0, 1, 1, "fake", 16, tmp_dir, "csv")
+
+    @pytest.mark.parametrize(
+        ("count", "total_accounts", "message"),
+        [(-1, 2, "transaction count"), (0, -1, "total_accounts")],
+    )
+    def test_transaction_worker_rejects_negative_bounds(
+        self, tmp_dir, count, total_accounts, message
+    ):
+        with pytest.raises(ValueError, match=message):
+            _generate_transactions_chunk(0, 0, 0, count, total_accounts, "fake", 16, tmp_dir, "csv")
 
     def test_transactions_chunk_neptune(self, tmp_dir):
         _generate_transactions_chunk(0, 0, 0, 20, 100, "fake", 16, tmp_dir, "neptune")

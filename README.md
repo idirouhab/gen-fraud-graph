@@ -127,6 +127,14 @@ generator = FraudGraphGenerator(config)
 generator.run()
 ```
 
+Configuration is validated before any output is created. Scale factors must be
+positive and finite; workers, batches, and embedding dimensions must be positive
+integers; fraud-ring counts must be non-negative; and ring depths must be at
+least two. A configuration that produces transactions needs at least two
+accounts, and the account population must be large enough for the configured
+number and maximum depth of fraud rings. The CLI reports violations as argument
+errors, while the Python API raises `ValueError` with the same actionable detail.
+
 ### Verify Generated Patterns
 
 ```bash

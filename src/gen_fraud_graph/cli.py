@@ -92,17 +92,20 @@ def main(argv: list[str] | None = None) -> None:
 
     args = parser.parse_args(argv)
 
-    cfg = Config(
-        scale_factor=args.scale,
-        num_fraud_rings=args.fraud_rings,
-        embedding_provider=args.provider,
-        workers=args.workers,
-        batches_per_worker=args.batches,
-        output_format=args.format,
-        compress=args.compress,
-        output_dir=args.output,
-        hardness=args.hardness,
-    )
+    try:
+        cfg = Config(
+            scale_factor=args.scale,
+            num_fraud_rings=args.fraud_rings,
+            embedding_provider=args.provider,
+            workers=args.workers,
+            batches_per_worker=args.batches,
+            output_format=args.format,
+            compress=args.compress,
+            output_dir=args.output,
+            hardness=args.hardness,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     generator = FraudGraphGenerator(cfg)
     generator.run(skip_accounts=args.skip_accounts)
